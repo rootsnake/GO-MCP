@@ -136,8 +136,8 @@ go test ./...
         └── nmap_scan.py   # em integração
 ```
 
-A estrutura acima resume os caminhos em implantação...novos recursos sendo implantados
+A estrutura acima resume os caminhos em implantação...
 
 ## Licença
 
-Em andamento..
+Em andamento...
