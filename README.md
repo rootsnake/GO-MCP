@@ -140,4 +140,4 @@ A estrutura acima resume os caminhos em implantação...novos recursos sendo imp
 
 ## Licença
 
-Em andamento...pode ser usado.
+Em andamento...
