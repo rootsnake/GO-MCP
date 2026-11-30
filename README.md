@@ -158,8 +158,6 @@ go test ./...
         └── tshark_analyze.py
 ```
 
-O teste `internal/mcp/server_test.go` chama `run_ps1` com `check_docker.ps1`. Esse ficheiro não está no repositório. A ferramenta responde na mesma, com erro de execução, porque o teste só verifica que veio conteúdo.
-
 ## Licença
 
 Em andamento
