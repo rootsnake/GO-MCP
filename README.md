@@ -150,12 +150,17 @@ go test ./...
 │   └── inspector/
 │       └── docker-compose.yml
 └── scripts/
-    ├── automation/
-    │   └── ListenDocker.ps1
+    ├── automation
+    │   ├── ListenDocker.ps1
+    │   ├── support_diagnostic.ps1      # em homologação
+    │   ├── security_diagnostic.ps1     # em homologação
+    │   ├── system_errors.ps1           # em homologação
+    │   └── security_events.ps1         # em homologação
     └── python/
         ├── health_check.py
-        ├── nmap_scan.py
-        └── tshark_analyze.py
+        ├── nmap_scan.py                # em homologação
+        ├── tshark_analyze.py           # em homologação
+        └── report_generator.py         # em homologação
 ```
 
 ## Licença
