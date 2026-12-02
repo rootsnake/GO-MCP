@@ -16,6 +16,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -40,6 +42,21 @@ def error_payload(message: str, code: str) -> dict[str, Any]:
         "timestamp": now_utc(),
         "error": {"code": code, "message": message},
     }
+
+
+def find_nmap_executable() -> str | None:
+    found = shutil.which("nmap")
+    if found:
+        return found
+    if os.name == "nt":
+        candidates = [
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Nmap" / "nmap.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Nmap" / "nmap.exe",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return str(path)
+    return None
 
 
 def discover_interfaces() -> list[dict[str, Any]]:
@@ -83,7 +100,15 @@ def discover_routes() -> tuple[list[dict[str, Any]], str | None]:
         if shutil.which(command[0]) is None:
             continue
         try:
-            proc = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
+            proc = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
         except (OSError, subprocess.TimeoutExpired):
             continue
         if proc.returncode != 0:
@@ -123,13 +148,17 @@ def parse_windows_routes(output: str) -> list[dict[str, Any]]:
     routes: list[dict[str, Any]] = []
     in_table = False
     for line in output.splitlines():
-        if "Network Destination" in line and "Netmask" in line:
+        if ("Network Destination" in line and "Netmask" in line) or (
+            "Destino de rede" in line and "M" in line
+        ):
             in_table = True
             continue
         if not in_table:
             continue
         parts = line.split()
         if len(parts) < 4:
+            if routes:
+                break
             continue
         try:
             network = ipaddress.ip_network(f"{parts[0]}/{parts[1]}", strict=False)
@@ -142,7 +171,6 @@ def parse_windows_routes(output: str) -> list[dict[str, Any]]:
                 "interface_address": parts[3],
                 "discovery_source": "route-print",
             })
-    # Deduplicate route entries while preserving order.
     unique: dict[tuple[str, str], dict[str, Any]] = {}
     for route in routes:
         key = (route["network"], route.get("interface_address", ""))
@@ -174,12 +202,19 @@ def parse_ip_route_text(output: str) -> list[dict[str, Any]]:
 def discover() -> dict[str, Any]:
     interfaces = discover_interfaces()
     routes, warning = discover_routes()
+    gateways = sorted({
+        r["gateway"]
+        for r in routes
+        if r.get("network") == "0.0.0.0/0" or (r.get("gateway") and r.get("gateway") != "0.0.0.0")
+    })
     return {
         "schema_version": SCHEMA_VERSION,
         "ok": True,
         "status": "discovered",
         "timestamp": now_utc(),
+        "nmap_available": find_nmap_executable() is not None,
         "interfaces": interfaces,
+        "gateways_seen": gateways,
         "private_routes": routes,
         "suggested_targets": DEFAULT_SUGGESTIONS,
         "warnings": [warning] if warning else [],
@@ -237,25 +272,24 @@ def parse_targets(raw_targets: list[str], max_hosts: int) -> list[dict[str, Any]
 
 
 def run_host_discovery(targets: list[str], max_hosts: int, timeout: int) -> dict[str, Any]:
-    nmap_path = shutil.which("nmap")
+    nmap_path = find_nmap_executable()
     if not nmap_path:
-        raise RuntimeError("Nmap não encontrado no PATH do processo Python.")
+        raise RuntimeError("Nmap não encontrado no PATH nem nos caminhos padrão do Windows.")
 
     parsed_targets = parse_targets(targets, max_hosts)
-    # Pass exact validated targets as individual arguments; never invoke a shell.
     argv = [nmap_path, "-sn", "-n", "-oX", "-"] + targets
     completed = subprocess.run(
         argv,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         check=False,
     )
     if completed.returncode not in (0, 1):
         detail = completed.stderr.strip()[-2000:]
         raise RuntimeError(f"Nmap terminou com código {completed.returncode}: {detail}")
-
-    import xml.etree.ElementTree as ET
 
     try:
         root = ET.fromstring(completed.stdout)
