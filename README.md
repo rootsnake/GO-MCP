@@ -1,182 +1,201 @@
 # GO-MCP Resources
 
-> **Estado:** MVP em desenvolvimento. As funcionalidades descritas como “em evolução” ou “planeadas” ainda podem não estar integradas no servidor MCP.
+> **Estado:** MVP em desenvolvimento. Algumas funcionalidades descritas como «em homologação», «em avaliação» ou «planeadas» podem ainda não estar integradas no servidor MCP.
 
-Servidor MCP em Go para disponibilizar ferramentas controladas de diagnóstico e operações de infraestrutura, com foco em stacks Docker Compose num host Windows. O projeto usa um bridge HTTP no host para permitir que o servidor MCP — incluindo quando executado num container — invoque capacidades locais de forma explícita.
+Servidor MCP em Go para disponibilizar ferramentas controladas de diagnóstico e operações de infraestrutura, com foco em stacks Docker Compose num host Windows. A arquitetura inclui um bridge HTTP no host para permitir que o servidor MCP — mesmo quando executado num contentor — invoque capacidades locais de forma explícita.
 
 [![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat&logo=go)](https://go.dev/)
-[![MCP](https://img.shields.io/badge/Protocol-MCP-4B6F44?style=flat)](https://modelcontextprotocol.io/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Docker-0078D6?style=flat&logo=windows)](https://www.docker.com/)
+[![MCP](https://img.shields.io/badge/Protocolo-MCP-4B6F44?style=flat)](https://modelcontextprotocol.io/)
+[![Plataforma](https://img.shields.io/badge/Plataforma-Windows%20%7C%20Docker-0078D6?style=flat&logo=windows)](https://www.docker.com/)
+
+## Índice
+
+- [Objetivo](#objetivo)
+- [Arquitetura](#arquitetura)
+- [Funcionalidades](#funcionalidades)
+- [Configuração e execução do bridge](#configuração-e-execução-do-bridge)
+- [Segurança e limitações](#segurança-e-limitações)
+- [Desenvolvimento e testes](#desenvolvimento-e-testes)
+- [Estrutura do repositório](#estrutura-do-repositório)
+- [Roadmap](#roadmap)
+- [Licença](#licença)
 
 ## Objetivo
 
-Permitir que um cliente/agente compatível com MCP consulte o estado de stacks Docker e, quando explicitamente solicitado, execute operações predefinidas no host Windows. A arquitetura separa o cliente MCP, o servidor Go, o bridge local e os scripts de automação.
+Permitir que um cliente ou agente compatível com MCP consulte o estado de stacks Docker e, quando solicitado explicitamente, execute operações predefinidas no host Windows. A arquitetura separa o cliente MCP, o servidor Go, o bridge local e os scripts de automação.
 
-O MCP Inspector é uma ferramenta de desenvolvimento para ligar-se ao servidor, inspecionar as ferramentas e testar chamadas. Não é o servidor MCP nem o agente de IA. Um cliente como Cursor pode atuar como interface/agente; o modelo utilizado depende da configuração desse cliente.
+O MCP Inspector é uma ferramenta de desenvolvimento para ligar ao servidor, inspecionar as ferramentas disponíveis e testar chamadas. Não é, por si só, o servidor MCP nem um agente de IA. Um cliente como o Cursor pode servir de interface; o modelo utilizado depende da configuração desse cliente.
 
 ## Arquitetura
 
-De acordo com a estrutura atual documentada do projeto, os componentes são:
-Servidor MCP em Go (cmd/mcp-server): disponibiliza ferramentas MCP e encaminha pedidos ao bridge.
-MCP Inspector em container (debug/inspector/docker-compose.yml): interface de inspeção e teste durante o desenvolvimento. O mapeamento documentado usa as portas 6274 (interface) e 6277 (proxy).
-Bridge HTTP para Windows (cmd/docker-bridge): processo no host, por omissão em 127.0.0.1:8787 (LISTEN_ADDR). Expõe o painel em GET /, GET /health, POST /docker, POST /diag, POST /report e POST /net. Usa SCRIPT_PATH (omissão C:\GO-MCP\scripts\automation\ListenDocker.ps1), BASE_DIR (diretório dos scripts, configurável para a raiz/subpastas do GO-MCP), DIAG_DIR (diretório de saída dos JSONs e relatórios) e PYTHON_BIN.
+O fluxo principal é o seguinte:
 
-Scripts locais (na raiz do projeto ou organizados em scripts/automation/ e scripts/python/ conforme BASE_DIR): implementam operações específicas em PowerShell e Python.
-
-Docker Engine: fornece o estado e as operações das stacks Compose no host.
-
+```text
 Cliente/agente MCP (por exemplo, Cursor)
                  │
                  │ MCP / JSON-RPC
                  ▼
-        Servidor MCP Go (container)
+        Servidor MCP em Go
+        (cmd/mcp-server)
                  │
                  │ HTTP para DOCKER_BRIDGE_URL
                  ▼
-      docker-bridge.exe (Windows host, 127.0.0.1:8787)
-          ├── GET /          painel Stack Control + Diagnóstico + Rede
-          ├── GET /health    verificação de saúde do bridge
-          ├── POST /docker   → ListenDocker.ps1
-          ├── POST /diag     → support / security / system_events / security_events (.ps1)
-          ├── POST /report   → report_generator.py (consolida JSONs em .md)
-          ├── POST /net      → nmap_scan.py / tshark_analyze.py
-          └── Docker Engine / Docker Compose
+        Bridge HTTP no host Windows
+        (cmd/docker-bridge, porta 8787)
+                 │
+                 ├── GET  /          Painel Stack Control
+                 ├── GET  /health    Verificação de saúde
+                 ├── POST /docker    Operações Docker Compose
+                 ├── POST /diag      Diagnósticos (em integração)
+                 ├── POST /report    Consolidação de relatórios (em integração)
+                 ├── POST /net       Operações de rede (em integração)
+                 └── Docker Engine / Docker Compose
 
-Browser ── http://127.0.0.1:8787/ ── mesmo bridge, sem passar pelo MCP
+Browser ── http://127.0.0.1:8787/ ── Bridge (acesso direto, sem passar pelo MCP)
 
-MCP Inspector ── usado em desenvolvimento para testar o servidor MCP
+MCP Inspector ── ferramenta de desenvolvimento para testar o servidor MCP
+```
 
-De acordo com a estrutura atual documentada do projeto, os componentes são:
+### Componentes
 
 1. **Servidor MCP em Go** (`cmd/mcp-server`): disponibiliza ferramentas MCP e encaminha pedidos ao bridge.
-2. **MCP Inspector em container** (`debug/inspector/docker-compose.yml`): interface de inspeção e teste durante o desenvolvimento. O mapeamento documentado usa as portas `6274` (interface) e `6277` (proxy).
-3. **Bridge HTTP para Windows** (`cmd/docker-bridge`): processo no host, por omissão em `127.0.0.1:8787`. Expõe o painel em `GET /`, `GET /health` e `POST /docker`. O script chamado é `SCRIPT_PATH`, com omissão `C:\GO-MCP\scripts\automation\ListenDocker.ps1`.
-4. **Scripts locais** (`scripts/automation/` e `scripts/python/`): implementam operações específicas em PowerShell e Python. Nmap e TShark já têm scripts no repositório; ainda não são ferramentas MCP próprias.
-5. **Docker Engine**: fornece o estado e as operações das stacks Compose no host.
+2. **Bridge HTTP para Windows** (`cmd/docker-bridge`): processo executado no host. Por omissão, escuta em `127.0.0.1:8787`. O painel é servido em `GET /`; também estão documentados `GET /health` e `POST /docker`. Os restantes endpoints indicados no diagrama dependem da integração/configuração correspondente.
+3. **MCP Inspector** (`debug/inspector/docker-compose.yml`): interface de inspeção e teste durante o desenvolvimento. O mapeamento documentado utiliza as portas `6274` (interface) e `6277` (proxy).
+4. **Scripts locais** (`scripts/automation/` e `scripts/python/`): implementam operações específicas em PowerShell e Python.
+5. **Docker Engine**: fornece o estado e permite as operações sobre as stacks Compose no host.
 
-
-MCP Inspector ── usado em desenvolvimento para testar o servidor MCP
-```
+O bridge usa `SCRIPT_PATH` para indicar o script PowerShell a executar. O valor por omissão documentado é `C:\GO-MCP\scripts\automation\ListenDocker.ps1`. `BASE_DIR` define a localização dos scripts; `DIAG_DIR`, a localização de saída de JSONs e relatórios; e `PYTHON_BIN`, o executável Python. Consulte o código e a configuração do ambiente para confirmar os valores e opções disponíveis na versão instalada.
 
 ## Funcionalidades
 
-### Docker Compose — disponível no fluxo atual
+### Docker Compose
 
-O script `scripts/automation/ListenDocker.ps1` documentado pelo projeto suporta as ações `list`, `status`, `up` e `down`. O inventário procura ficheiros Compose, recolhe serviços e portas declaradas e tenta associar containers às stacks. As ações de alteração devem ser usadas de forma explícita e apenas em stacks autorizadas.
+O script `scripts/automation/ListenDocker.ps1` suporta as ações `list`, `status`, `up` e `down`, conforme documentado pelo projeto. O inventário procura ficheiros Compose, recolhe serviços e portas declaradas e tenta associar contentores às stacks.
 
-`run_ps1` só aceita o nome de um `.ps1` diretamente na pasta de scripts configurada. O `ListenDocker.ps1` vive em `scripts/automation/` e é chamado pelo bridge com caminho absoluto, não por essa ferramenta.
+As ações `up` e `down` alteram o estado do sistema. Utilize-as apenas em stacks autorizadas e após confirmar o nome da stack pretendida.
 
-### Painel Stack Control — no bridge
+A ferramenta `run_ps1` aceita apenas o nome de um ficheiro `.ps1` localizado diretamente na pasta de scripts configurada. O `ListenDocker.ps1` encontra-se em `scripts/automation/` e é invocado pelo bridge através de um caminho absoluto; não é chamado por essa ferramenta.
 
-O bridge serve em `GET /` uma página embutida no binário. Ela lista as stacks e chama o mesmo `POST /docker`.
+### Painel Stack Control
 
-- **Atualizar** e **Estado** são leitura (`list` e `status`).
-- **Ligar** e **Desligar** pedem para escrever o nome da stack antes de `up` ou `down`.
-- Não há autenticação. O painel deve ficar em `127.0.0.1`.
+O bridge serve em `GET /` uma página incorporada no binário. O painel lista as stacks e comunica com o mesmo endpoint `POST /docker` utilizado pelo bridge.
+
+- **Atualizar** e **Estado** correspondem a operações de leitura (`list` e `status`).
+- **Ligar** e **Desligar** pedem o nome da stack antes de executar `up` ou `down`.
+- O painel não tem autenticação; mantenha o bridge acessível apenas localmente.
+
+Para iniciar o bridge a partir da raiz do projeto:
 
 ```powershell
 go run ./cmd/docker-bridge
 ```
 
-Depois abrir `http://127.0.0.1:8787/`. `LISTEN_ADDR` muda o endereço. `SCRIPT_PATH` muda o script.
+Por omissão, o painel fica disponível em <http://127.0.0.1:8787/>. A variável `LISTEN_ADDR` permite alterar o endereço de escuta e `SCRIPT_PATH` permite alterar o script utilizado.
 
-O `POST /docker` aceita no máximo 16 KB e rejeita campos JSON desconhecidos. Ações válidas: `list`, `status`, `up`, `down`. Se o script devolver JSON e terminar com erro, a resposta HTTP é 500 com esse JSON. Timeout do script: 120 s.
+O endpoint `POST /docker` aceita um corpo máximo de 16 KB e rejeita campos JSON desconhecidos. As ações válidas são `list`, `status`, `up` e `down`. O timeout do script é de 120 segundos. Se o script devolver JSON e terminar com erro, o bridge responde com HTTP 500 e inclui esse JSON na resposta.
 
-### Health check Python — primeira melhoria
+### Health check Python
 
-O script `scripts/python/health_check.py` foi evoluído para devolver JSON estruturado e verificar condições básicas do processo Python:
+O script `scripts/python/health_check.py` devolve JSON estruturado e verifica condições básicas do processo Python:
 
 - acesso ao diretório de trabalho atual;
 - capacidade de criar um ficheiro temporário;
-- espaço livre no disco, com limite configurável;
+- espaço livre em disco, com limite configurável;
 - metadados do ambiente, como hostname, sistema operativo e versão do Python;
 - estado agregado (`healthy`, `degraded` ou `unhealthy`) e resumo das verificações.
 
-Esta verificação avalia o ambiente onde o processo Python corre. Não representa, por si só, um health check dos containers, das aplicações ou do Docker daemon.
+Esta verificação avalia o ambiente onde o processo Python é executado. Não representa, por si só, um health check dos contentores, das aplicações ou do Docker daemon.
 
-Exemplo de execução:
+Exemplos de execução:
 
 ```powershell
 python scripts/python/health_check.py --tag local-check
 python scripts/python/health_check.py --tag local-check --min-free-mb 1024
 ```
 
-A saída JSON vai para `stdout`, para a ferramenta `run_python` a consumir. O bridge Docker não executa este script. O código de saída é zero para resultados sem erro; avisos de espaço baixo produzem estado `degraded` sem falha de execução.
+A saída JSON é escrita em `stdout` para consumo pela ferramenta `run_python`. O bridge Docker não executa este script. O código de saída é zero quando não há erros; um aviso de pouco espaço livre produz o estado `degraded`, sem falha de execução.
 
-### Descoberta de rede com Nmap — script presente, ainda sem ferramenta MCP
+### Descoberta de rede com Nmap
 
-O script `scripts/python/nmap_scan.py` já está no repositório. Ainda não há ferramenta MCP dedicada; um cliente pode chamá-lo por `run_python`. O desenho separa:
+O script `scripts/python/nmap_scan.py` está presente no repositório, mas ainda não existe uma ferramenta MCP dedicada. Atualmente, pode ser chamado através de `run_python`, se essa ferramenta estiver disponível e configurada.
 
-- `discover`: consulta rotas privadas conhecidas pelo sistema e apresenta sugestões; não inicia scans;
-- `scan`: recebe um IPv4, CIDR ou intervalo IPv4 explícito, requer confirmação de autorização e executa descoberta de hosts (`nmap -sn`), sem scan de portas.
+O script distingue duas operações:
 
-A rede `192.168.200.0/24` é uma sugestão inicial para o ambiente do utilizador, não uma autorização automática. Também podem ser usados alvos como `/29` ou um endereço `/32`, respeitando o limite configurado por execução. Redes encontradas nas rotas não implicam que todas as VLANs da organização estejam visíveis ou autorizadas.
+- `discover`: consulta rotas privadas conhecidas pelo sistema e apresenta sugestões; não inicia scans.
+- `scan`: recebe um IPv4, CIDR ou intervalo IPv4 explícito, exige confirmação de autorização e executa descoberta de hosts (`nmap -sn`), sem scan de portas.
 
-O Nmap tem de estar instalado e acessível no `PATH` do ambiente onde o script Python é executado. A descoberta de hosts pode não detetar equipamentos que estejam offline ou bloqueiem probes.
+A rede `192.168.200.0/24` é apenas uma sugestão inicial para o ambiente do utilizador; não constitui autorização automática. Também podem ser indicados alvos como `/29` ou um endereço `/32`, respeitando o limite configurado por execução. As rotas encontradas não garantem visibilidade de todas as VLANs da organização nem autorização para as analisar.
 
-### TShark — script presente, ainda sem ferramenta MCP
+O Nmap tem de estar instalado e acessível no `PATH` do ambiente onde o script Python é executado. A descoberta pode não detetar equipamentos offline ou que bloqueiem os probes.
 
-`scripts/python/tshark_analyze.py` lista interfaces (`interfaces`) e faz uma captura ao vivo (`capture`) com interface selecionada, duração limitada (máximo 60 s) e filtro explícito. O relatório JSON traz metadados — protocolos, pares de IP/porta e DNS visível — sem payload. Ainda não há ferramenta MCP dedicada; a chamada possível hoje é `run_python`. A integração no servidor, incluindo o acesso do container às interfaces do host, continua em aberto.
+### Análise de rede com TShark
 
-A captura pode conter dados sensíveis. Deve limitar-se a interfaces e redes próprias ou autorizadas. O acesso de um container às interfaces do host não é automático.
+O script `scripts/python/tshark_analyze.py` permite listar interfaces (`interfaces`) e realizar uma captura ao vivo (`capture`) com interface selecionada, duração limitada a um máximo de 60 segundos e filtro explícito.
 
-## Segurança e limites
+O relatório JSON inclui metadados — protocolos, pares de IP/porta e DNS visível — sem incluir payload. Ainda não existe uma ferramenta MCP dedicada. A integração no servidor, incluindo o acesso do contentor às interfaces de rede do host, permanece por definir. O acesso do contentor às interfaces do host não é automático.
 
-- Não exponhas o bridge HTTP à Internet. O padrão é `127.0.0.1:8787`. O painel não tem autenticação.
-- O bridge limita o corpo do `POST /docker` a 16 KB e só aceita `action`, `stack` e `force`.
-- Mantém os scripts como operações predefinidas com argumentos validados; não transformes o bridge numa execução arbitrária de comandos.
-- Separa ferramentas de leitura (`list`, `status`, descoberta) de operações que alteram o estado (`up`, `down`). O cliente/agente deve pedir confirmação antes de executar ações com efeitos.
-- Em scans de rede, exige alvo explícito, confirmação de autorização, limites de escopo e timeout. A descoberta de uma rota não concede autorização para a analisar.
-- Não recolhas nem devolvas segredos, variáveis de ambiente completas ou payloads de rede sem necessidade.
-- Revê os ficheiros staged antes do commit para evitar publicar credenciais, configurações locais ou capturas de tráfego.
+Uma captura pode conter dados sensíveis. Capture apenas em interfaces e redes próprias ou para as quais tenha autorização explícita.
+
+## Segurança e limitações
+
+- Não exponha o bridge HTTP à Internet. O endereço predefinido é `127.0.0.1:8787` e o painel não tem autenticação.
+- O bridge limita o corpo de `POST /docker` a 16 KB e aceita apenas os campos `action`, `stack` e `force`.
+- Mantenha as operações como ações predefinidas e com argumentos validados. Não transforme o bridge num mecanismo de execução arbitrária de comandos.
+- Distinga operações de leitura (`list`, `status` e descoberta) de operações que alteram o estado (`up` e `down`). Peça confirmação explícita antes de executar ações com efeitos.
+- Para scans de rede, exija um alvo explícito, autorização, limites de âmbito e timeout. Encontrar uma rota não concede autorização para a analisar.
+- Evite recolher ou devolver segredos, o conteúdo completo de variáveis de ambiente ou payloads de rede sem necessidade.
+- Antes de criar um commit, reveja os ficheiros staged para evitar publicar credenciais, configurações locais ou capturas de tráfego.
 
 ## Desenvolvimento e testes
 
-O servidor GO pode ser validado com:
+A partir da raiz do repositório, valide o código Go com:
 
 ```powershell
 go vet ./...
 go test ./...
-
 ```
 
-## Roadmap em avaliação
+Os scripts de diagnóstico e de rede podem depender de ferramentas externas e do ambiente Windows. Sempre que possível, os testes automatizados devem usar saídas simuladas e não exigir operações reais sobre stacks ou redes.
 
-1. Ligar o health check a uma ferramenta MCP própria. Hoje ele só corre via `run_python`.
-2. Uniformizar o formato JSON e os códigos de saída dos scripts.
-3. Expor a descoberta Nmap como ferramentas MCP. O script `nmap_scan.py` já existe.
-4. Separar no MCP a descoberta de rotas da descoberta de hosts autorizada.
-5. Acrescentar consulta read-only de logs de containers.
-6. Expor o TShark como ferramenta MCP, depois de definir interface e permissões. O script `tshark_analyze.py` já existe.
-7. Correlacionar portas declaradas no Compose, portas observadas e evidências disponíveis.
-8. Gerar achados com evidência, gravidade, recomendação e incerteza — sem afirmar vulnerabilidades não verificadas.
-9. Acrescentar testes automatizados com saídas simuladas; testes não devem exigir scans reais.
-10. Documentar a instalação, configuração e uma demonstração ponta a ponta.
-
-## Estrutura de diretórios
+## Estrutura do repositório
 
 ```text
 .
 ├── cmd/
 │   ├── mcp-server/
-│   └── docker-bridge/          # / , /health e /docker, com o painel
+│   └── docker-bridge/              # Bridge HTTP e painel
 ├── debug/
 │   └── inspector/
-│       └── docker-compose.yml
+│       └── docker-compose.yml      # MCP Inspector
 └── scripts/
-    ├── automation
+    ├── automation/
     │   ├── ListenDocker.ps1
-    │   ├── support_diagnostic.ps1      # em homologação
-    │   ├── security_diagnostic.ps1     # em homologação
-    │   ├── system_errors.ps1           # em homologação
-    │   └── security_events.ps1         # em homologação
+    │   ├── support_diagnostic.ps1  # Em homologação
+    │   ├── security_diagnostic.ps1 # Em homologação
+    │   ├── system_errors.ps1       # Em homologação
+    │   └── security_events.ps1     # Em homologação
     └── python/
         ├── health_check.py
-        ├── nmap_scan.py                # em homologação
-        ├── tshark_analyze.py           # em homologação
-        └── report_generator.py         # em homologação
+        ├── nmap_scan.py            # Em homologação
+        ├── tshark_analyze.py       # Em homologação
+        └── report_generator.py     # Em homologação
 ```
+
+## Roadmap
+
+Itens em avaliação para evolução do projeto:
+
+1. Integrar o health check numa ferramenta MCP própria. Atualmente, só é executado através de `run_python`.
+2. Uniformizar o formato JSON e os códigos de saída dos scripts.
+3. Expor a descoberta Nmap através de ferramentas MCP dedicadas.
+4. Separar no MCP a descoberta de rotas da descoberta de hosts autorizada.
+5. Acrescentar consulta de leitura aos logs dos contentores.
+6. Expor o TShark através do MCP após definir interfaces e permissões.
+7. Correlacionar portas declaradas no Compose, portas observadas e evidências disponíveis.
+8. Produzir achados com evidência, gravidade, recomendação e incerteza, sem afirmar vulnerabilidades que não tenham sido verificadas.
+9. Acrescentar testes automatizados com saídas simuladas, sem exigir scans reais.
+10. Documentar a instalação, a configuração e uma demonstração ponta a ponta.
 
 ## Licença
 
-Em andamento
+A licença ainda está por definir. Até ser adicionada uma licença ao repositório, os direitos de utilização, modificação e distribuição não devem ser presumidos.
