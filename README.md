@@ -17,14 +17,14 @@ O MCP Inspector é uma ferramenta de desenvolvimento para ligar-se ao servidor, 
 ## Arquitetura
 
 De acordo com a estrutura atual documentada do projeto, os componentes são:
+Servidor MCP em Go (cmd/mcp-server): disponibiliza ferramentas MCP e encaminha pedidos ao bridge.
+MCP Inspector em container (debug/inspector/docker-compose.yml): interface de inspeção e teste durante o desenvolvimento. O mapeamento documentado usa as portas 6274 (interface) e 6277 (proxy).
+Bridge HTTP para Windows (cmd/docker-bridge): processo no host, por omissão em 127.0.0.1:8787 (LISTEN_ADDR). Expõe o painel em GET /, GET /health, POST /docker, POST /diag, POST /report e POST /net. Usa SCRIPT_PATH (omissão C:\GO-MCP\scripts\automation\ListenDocker.ps1), BASE_DIR (diretório dos scripts, configurável para a raiz/subpastas do GO-MCP), DIAG_DIR (diretório de saída dos JSONs e relatórios) e PYTHON_BIN.
 
-1. **Servidor MCP em Go** (`cmd/mcp-server`): disponibiliza ferramentas MCP e encaminha pedidos ao bridge.
-2. **MCP Inspector em container** (`debug/inspector/docker-compose.yml`): interface de inspeção e teste durante o desenvolvimento. O mapeamento documentado usa as portas `6274` (interface) e `6277` (proxy).
-3. **Bridge HTTP para Windows** (`cmd/docker-bridge`): processo no host, por omissão em `127.0.0.1:8787`. Expõe o painel em `GET /`, `GET /health` e `POST /docker`. O script chamado é `SCRIPT_PATH`, com omissão `C:\GO-MCP\scripts\automation\ListenDocker.ps1`.
-4. **Scripts locais** (`scripts/automation/` e `scripts/python/`): implementam operações específicas em PowerShell e Python. Nmap e TShark já têm scripts no repositório; ainda não são ferramentas MCP próprias.
-5. **Docker Engine**: fornece o estado e as operações das stacks Compose no host.
+Scripts locais (na raiz do projeto ou organizados em scripts/automation/ e scripts/python/ conforme BASE_DIR): implementam operações específicas em PowerShell e Python.
 
-```text
+Docker Engine: fornece o estado e as operações das stacks Compose no host.
+
 Cliente/agente MCP (por exemplo, Cursor)
                  │
                  │ MCP / JSON-RPC
@@ -34,12 +34,26 @@ Cliente/agente MCP (por exemplo, Cursor)
                  │ HTTP para DOCKER_BRIDGE_URL
                  ▼
       docker-bridge.exe (Windows host, 127.0.0.1:8787)
-          ├── GET /          painel Stack Control
-          ├── GET /health
+          ├── GET /          painel Stack Control + Diagnóstico + Rede
+          ├── GET /health    verificação de saúde do bridge
           ├── POST /docker   → ListenDocker.ps1
+          ├── POST /diag     → support / security / system_events / security_events (.ps1)
+          ├── POST /report   → report_generator.py (consolida JSONs em .md)
+          ├── POST /net      → nmap_scan.py / tshark_analyze.py
           └── Docker Engine / Docker Compose
 
 Browser ── http://127.0.0.1:8787/ ── mesmo bridge, sem passar pelo MCP
+
+MCP Inspector ── usado em desenvolvimento para testar o servidor MCP
+
+De acordo com a estrutura atual documentada do projeto, os componentes são:
+
+1. **Servidor MCP em Go** (`cmd/mcp-server`): disponibiliza ferramentas MCP e encaminha pedidos ao bridge.
+2. **MCP Inspector em container** (`debug/inspector/docker-compose.yml`): interface de inspeção e teste durante o desenvolvimento. O mapeamento documentado usa as portas `6274` (interface) e `6277` (proxy).
+3. **Bridge HTTP para Windows** (`cmd/docker-bridge`): processo no host, por omissão em `127.0.0.1:8787`. Expõe o painel em `GET /`, `GET /health` e `POST /docker`. O script chamado é `SCRIPT_PATH`, com omissão `C:\GO-MCP\scripts\automation\ListenDocker.ps1`.
+4. **Scripts locais** (`scripts/automation/` e `scripts/python/`): implementam operações específicas em PowerShell e Python. Nmap e TShark já têm scripts no repositório; ainda não são ferramentas MCP próprias.
+5. **Docker Engine**: fornece o estado e as operações das stacks Compose no host.
+
 
 MCP Inspector ── usado em desenvolvimento para testar o servidor MCP
 ```
