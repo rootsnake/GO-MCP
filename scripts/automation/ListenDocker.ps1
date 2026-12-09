@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("list", "status", "up", "down")]
+    [ValidateSet("list", "status", "up", "down", "start_daemon")]
     [string]$Action = "list",
 
     [string]$Stack,
@@ -45,6 +45,63 @@ $ComposeNames = @(
     "compose.yml",
     "compose.yaml"
 )
+
+function Test-DockerDaemon {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $null = cmd /c "docker info >nul 2>&1"
+        return ($LASTEXITCODE -eq 0)
+    }
+    catch {
+        return $false
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Resolve-DockerDesktopExe {
+    $candidates = @(
+        "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe",
+        "${env:ProgramFiles(x86)}\Docker\Docker\Docker Desktop.exe",
+        "$env:LocalAppData\Docker\Docker Desktop.exe",
+        "$env:LocalAppData\Programs\Docker\Docker\Docker Desktop.exe"
+    )
+
+    foreach ($c in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path -LiteralPath $c)) {
+            return $c
+        }
+    }
+
+    $cmd = Get-Command "Docker Desktop.exe" -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
+        return $cmd.Source
+    }
+
+    foreach ($regPath in @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Docker Desktop.exe",
+        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Docker Desktop.exe"
+    )) {
+        $regItem = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
+        if ($regItem -and $regItem.'(default)' -and (Test-Path -LiteralPath $regItem.'(default)')) {
+            return $regItem.'(default)'
+        }
+    }
+
+    foreach ($searchDir in @("$env:ProgramFiles", "$env:LocalAppData")) {
+        if ($searchDir -and (Test-Path -LiteralPath $searchDir)) {
+            $found = Get-ChildItem -LiteralPath $searchDir -Filter "Docker Desktop.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            if ($found) {
+                return $found.FullName
+            }
+        }
+    }
+
+    return $null
+}
 
 function Get-ComposeServicesAndPorts {
     param([string]$ComposePath)
@@ -112,7 +169,6 @@ function Get-ComposeServicesAndPorts {
                     $portMapping = $matches[1].Trim().Trim("'").Trim('"')
                     if ($portMapping) {
                         $declaredPorts += $portMapping
-                        # Extrai porta de host quando estática (ex.: "80:80", "127.0.0.1:8080:80", "27015:27015/udp")
                         $cleanMapping = ($portMapping -split '/')[0]
                         $parts = $cleanMapping -split ':'
                         if ($parts.Count -ge 2) {
@@ -135,25 +191,32 @@ function Get-ComposeServicesAndPorts {
 }
 
 function Get-AllContainers {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     $list = @()
-    $raw = docker ps -a --format "{{json .}}" 2>$null
-    if ($raw) {
-        foreach ($line in $raw) {
-            if (-not [string]::IsNullOrWhiteSpace($line)) {
-                $obj = $line | ConvertFrom-Json
-                $composeProject = $null
-                if ($obj.Labels -match '(?:^|,)com\.docker\.compose\.project=([^,]+)') {
-                    $composeProject = $matches[1].ToLower()
-                }
-                $list += [PSCustomObject]@{
-                    name            = $obj.Names
-                    state           = $obj.State
-                    status          = $obj.Status
-                    ports           = $obj.Ports
-                    compose_project = $composeProject
+    try {
+        $raw = cmd /c "docker ps -a --format `"{{json .}}`" 2>nul"
+        if ($raw) {
+            foreach ($line in $raw) {
+                if (-not [string]::IsNullOrWhiteSpace($line)) {
+                    $obj = $line | ConvertFrom-Json
+                    $composeProject = $null
+                    if ($obj.Labels -match '(?:^|,)com\.docker\.compose\.project=([^,]+)') {
+                        $composeProject = $matches[1].ToLower()
+                    }
+                    $list += [PSCustomObject]@{
+                        name            = $obj.Names
+                        state           = $obj.State
+                        status          = $obj.Status
+                        ports           = $obj.Ports
+                        compose_project = $composeProject
+                    }
                 }
             }
         }
+    }
+    finally {
+        $ErrorActionPreference = $prev
     }
     return @($list)
 }
@@ -244,12 +307,10 @@ $ComposeFiles = foreach ($root in $SearchRoots) {
         }
 }
 
-# 3. Testa se o daemon Docker esta acessivel
-$DaemonRunning = $false
+# 3. Testa se o daemon Docker esta acessivel sem disparar NativeCommandError
+$DaemonRunning = Test-DockerDaemon
 $Containers = @()
-docker info >$null 2>&1
-if ($LASTEXITCODE -eq 0) {
-    $DaemonRunning = $true
+if ($DaemonRunning) {
     $Containers = Get-AllContainers
 }
 
@@ -277,64 +338,141 @@ $Stacks = foreach ($file in ($ComposeFiles | Sort-Object FullName -Unique)) {
     }
 }
 
+# 4.5. Iniciar Docker Desktop quando solicitado
+if ($Action -eq "start_daemon") {
+    if (-not $DaemonRunning) {
+        $svc = Get-Service -Name "com.docker.service" -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -ne "Running") {
+            Start-Service -Name "com.docker.service" -ErrorAction SilentlyContinue
+        }
+
+        $dockerDesktopExe = Resolve-DockerDesktopExe
+        if (-not $dockerDesktopExe) {
+            [PSCustomObject]@{
+                ok                 = $false
+                action             = "start_daemon"
+                dockerDaemonActive = $false
+                reason             = "Docker Desktop.exe nao encontrado no sistema."
+            } | ConvertTo-Json -Depth 4
+            exit 1
+        }
+
+        Start-Process -FilePath $dockerDesktopExe | Out-Null
+
+        $deadline = (Get-Date).AddSeconds(65)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+            if (Test-DockerDaemon) {
+                $DaemonRunning = $true
+                break
+            }
+        }
+    }
+
+    if (-not $DaemonRunning) {
+        [PSCustomObject]@{
+            ok                 = $false
+            action             = "start_daemon"
+            dockerDaemonActive = $false
+            reason             = "Docker Desktop aberto, mas o motor Linux ainda esta iniciando. Aguarde mais alguns segundos e clique em Listar stacks Docker."
+        } | ConvertTo-Json -Depth 4
+        exit 1
+    }
+
+    [PSCustomObject]@{
+        ok                 = $true
+        action             = "start_daemon"
+        dockerDaemonActive = $true
+        stackCount         = @($Stacks).Count
+        stacks             = @($Stacks | Select-Object -ExpandProperty stack)
+    } | ConvertTo-Json -Depth 4
+    exit 0
+}
+
 # 5. Acoes unitarias (up / down / status)
 if ($Action -in @("up", "down", "status")) {
     if ([string]::IsNullOrWhiteSpace($Stack)) {
-        throw "Informe -Stack para a acao '$Action'."
+        [PSCustomObject]@{
+            ok                 = $false
+            action             = $Action
+            dockerDaemonActive = $DaemonRunning
+            reason             = "Informe o nome da stack (ex.: ragnarok)."
+        } | ConvertTo-Json -Depth 6
+        exit 1
     }
 
     $targetStack = $Stacks | Where-Object { $_.stack -ieq $Stack } | Select-Object -First 1
     if (-not $targetStack) {
-        throw "Stack '$Stack' nao encontrada."
+        [PSCustomObject]@{
+            ok                 = $false
+            action             = $Action
+            dockerDaemonActive = $DaemonRunning
+            stack              = $Stack
+            reason             = "Stack '$Stack' nao encontrada nas pastas monitoradas."
+            availableStacks    = @($Stacks | Select-Object -ExpandProperty stack)
+        } | ConvertTo-Json -Depth 6
+        exit 1
     }
 
     if (-not $DaemonRunning) {
-        throw "Docker daemon nao esta rodando no momento. Inicie o Docker Desktop para executar '$Action' na stack '$Stack'."
+        [PSCustomObject]@{
+            ok                 = $false
+            action             = $Action
+            dockerDaemonActive = $false
+            stack              = $targetStack.stack
+            reason             = "Docker daemon nao esta rodando. Clique em 'Ligar Docker Desktop' primeiro."
+        } | ConvertTo-Json -Depth 6
+        exit 1
     }
 
     switch ($Action) {
         "up" {
-            # Evita subir se ja houver containers rodando nessa stack (a menos que -Force seja passado)
-            if ($targetStack.running_containers -gt 0 -and -not $Force) {
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $composeOutput = docker compose -p $targetStack.stack -f $targetStack.compose_file up -d 2>&1
+                $upCode = $LASTEXITCODE
+            }
+            finally {
+                $ErrorActionPreference = $prev
+            }
+            if ($upCode -ne 0) {
+                $errText = ($composeOutput | Out-String).Trim()
                 [PSCustomObject]@{
                     ok                 = $false
                     action             = "up"
                     dockerDaemonActive = $true
                     stack              = $targetStack.stack
-                    reason             = "Stack ja possui containers ativos. Use -Force para reaplicar."
-                    running_containers = $targetStack.running_containers
-                    containers         = $targetStack.containers
+                    compose_file       = $targetStack.compose_file
+                    reason             = if ($errText) { $errText } else { "Falha ao executar 'docker compose up -d'." }
                 } | ConvertTo-Json -Depth 6
                 exit 1
-            }
-
-            $portConflicts = Get-PortConflicts -HostPorts $targetStack.host_ports
-            if ($portConflicts.Count -gt 0 -and -not $Force) {
-                [PSCustomObject]@{
-                    ok                 = $false
-                    action             = "up"
-                    dockerDaemonActive = $true
-                    stack              = $targetStack.stack
-                    reason             = "Conflito de portas TCP em escuta no host. Use -Force para forcar."
-                    portConflicts      = $portConflicts
-                    host_ports         = $targetStack.host_ports
-                } | ConvertTo-Json -Depth 6
-                exit 1
-            }
-
-            docker compose -f $targetStack.compose_file up -d | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw "Falha ao executar 'docker compose up -d' para a stack '$($targetStack.stack)'."
             }
         }
         "down" {
-            docker compose -f $targetStack.compose_file down | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw "Falha ao executar 'docker compose down' para a stack '$($targetStack.stack)'."
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $composeOutput = docker compose -p $targetStack.stack -f $targetStack.compose_file down --remove-orphans 2>&1
+                $downCode = $LASTEXITCODE
+            }
+            finally {
+                $ErrorActionPreference = $prev
+            }
+            if ($downCode -ne 0) {
+                $errText = ($composeOutput | Out-String).Trim()
+                [PSCustomObject]@{
+                    ok                 = $false
+                    action             = "down"
+                    dockerDaemonActive = $true
+                    stack              = $targetStack.stack
+                    compose_file       = $targetStack.compose_file
+                    reason             = if ($errText) { $errText } else { "Falha ao executar 'docker compose down'." }
+                } | ConvertTo-Json -Depth 6
+                exit 1
             }
         }
         "status" {
-            # Apenas retorna o estado atual
         }
     }
 
