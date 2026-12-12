@@ -198,4 +198,4 @@ Itens em avaliação para evolução do projeto:
 
 ## Licença
 
-A licença ainda está por definir. Até ser adicionada uma licença ao repositório, os direitos de utilização, modificação e distribuição não devem ser presumidos..
+A licença ainda está por definir. Até ser adicionada uma licença ao repositório, os direitos de utilização, modificação e distribuição não devem ser presumidos...
