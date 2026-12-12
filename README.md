@@ -195,7 +195,8 @@ Itens em avaliação para evolução do projeto:
 8. Produzir achados com evidência, gravidade, recomendação e incerteza, sem afirmar vulnerabilidades que não tenham sido verificadas.
 9. Acrescentar testes automatizados com saídas simuladas, sem exigir scans reais.
 10. Documentar a instalação, a configuração e uma demonstração ponta a ponta.
+11.Inserir agente para conversar com o MCP
 
 ## Licença
 
-A licença ainda está por definir. Até ser adicionada uma licença ao repositório, os direitos de utilização, modificação e distribuição não devem ser presumidos...
+A licença ainda está por definir. Até ser adicionada uma licença ao repositório, os direitos de utilização, modificação e distribuição não devem ser presumidos....
