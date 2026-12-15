@@ -121,6 +121,8 @@ O script `scripts/python/nmap_scan.py` está presente no repositório, mas ainda
 
 O script distingue duas operações:
 
+- `em andamento`: Idéia é evoluir o nmap para diversos caminhos da rede
+
 - `discover`: consulta rotas privadas conhecidas pelo sistema e apresenta sugestões; não inicia scans.
 - `scan`: recebe um IPv4, CIDR ou intervalo IPv4 explícito, exige confirmação de autorização e executa descoberta de hosts (`nmap -sn`), sem scan de portas.
 
