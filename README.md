@@ -104,7 +104,7 @@ O script `scripts/python/health_check.py` devolve JSON estruturado e verifica co
 - metadados do ambiente, como hostname, sistema operativo e versão do Python;
 - estado agregado (`healthy`, `degraded` ou `unhealthy`) e resumo das verificações.
 
-Esta verificação avalia o ambiente onde o processo Python é executado. Não representa, por si só, um health check dos contentores, das aplicações ou do Docker daemon.
+Esta verificação avalia o ambiente onde o processo Python é executado. Não representa, por si só, um health check dos containers, das aplicações ou do Docker daemon.
 
 Exemplos de execução:
 
