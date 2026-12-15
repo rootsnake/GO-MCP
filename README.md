@@ -82,7 +82,7 @@ O bridge serve em `GET /` uma página incorporada no binário. O painel lista as
 
 - **Atualizar** e **Estado** correspondem a operações de leitura (`list` e `status`).
 - **Ligar** e **Desligar** pedem o nome da stack antes de executar `up` ou `down`.
-- O painel não tem autenticação; mantenha o bridge acessível apenas localmente.
+- O painel não tem autenticação; nessa etapa em testes ainda.
 
 Para iniciar o bridge a partir da raiz do projeto:
 
