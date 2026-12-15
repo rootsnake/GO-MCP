@@ -132,6 +132,8 @@ O Nmap tem de estar instalado e acessível no `PATH` do ambiente onde o script P
 
 ### Análise de rede com TShark
 
+- `em andamento`: Será possível ter visibilidade da interface em tempo real.
+
 O script `scripts/python/tshark_analyze.py` permite listar interfaces (`interfaces`) e realizar uma captura ao vivo (`capture`) com interface selecionada, duração limitada a um máximo de 60 segundos e filtro explícito.
 
 O relatório JSON inclui metadados — protocolos, pares de IP/porta e DNS visível — sem incluir payload. Ainda não existe uma ferramenta MCP dedicada. A integração no servidor, incluindo o acesso do contentor às interfaces de rede do host, permanece por definir. O acesso do contentor às interfaces do host não é automático.
