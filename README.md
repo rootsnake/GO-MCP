@@ -1,6 +1,6 @@
 # GO-MCP Resources
 
-> **Estado:** MVP em desenvolvimento. Algumas funcionalidades descritas como «em homologação», «em avaliação» ou «planeadas» podem ainda não estar integradas no servidor MCP.
+> **Estado:** MVP em desenvolvimento. Algumas funcionalidades descritas como «em homologação ou em avaliação, podem ainda não estar integradas no servidor MCP.
 
 Servidor MCP em Go para disponibilizar ferramentas controladas de diagnóstico e operações de infraestrutura, com foco em stacks Docker Compose num host Windows. A arquitetura inclui um bridge HTTP no host para permitir que o servidor MCP — mesmo quando executado num contentor — invoque capacidades locais de forma explícita.
 
