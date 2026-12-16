@@ -203,4 +203,4 @@ Itens em avaliação para evolução do projeto:
 
 ## Licença
 
-# Copyright(C) 2026 System99 Development Team
+# Copyright(C) 2026 System99 Development Team.
