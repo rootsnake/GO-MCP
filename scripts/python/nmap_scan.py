@@ -1,43 +1,41 @@
 #!/usr/bin/env python3
-"""Inventário de redes locais e varredura controlada com Nmap (10 perfis).
-
-Mantém exigência de --confirm-authorized para scans ativos, restringe a
-endereços/redes IPv4 privados, normaliza IP direto e /32 como alvo único
-(`single_host`), suporta ranges, /24 e /16, e prioriza execução discreta
-(-n e timing controlado) do reconhecimento até a enumeração mais profunda.
+"""
+nmap_scan.py - Wrapper seguro e estruturado para Nmap no AGENT-GO.
 """
 
-from __future__ import annotations
-
 import argparse
-import datetime as dt
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
+from pathlib import Path
+import re
 import shutil
-import socket
 import subprocess
 import sys
+import tempfile
+import time
 import xml.etree.ElementTree as ET
-from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
-SCHEMA_VERSION = 2
-DEFAULT_SUGGESTIONS = ["192.168.1.0/24", "192.168.200.0/24", "10.0.0.0/24"]
-MAX_HOSTS_DEFAULT = 256
-MAX_HOSTS_WIDE_DISCOVERY = 65536
 
-PROFILES: dict[str, dict[str, Any]] = {
+SCRIPT_VERSION = 2
+DEFAULT_TIMEOUT = 180
+DEFAULT_MAX_HOSTS = 1024
+DEFAULT_AUTOM_BIN = Path(r"C:\AUTOM\bin\nmap.exe")
+DEFAULT_OUTPUT_ROOT = Path(r"C:\AUTOM\AGENT-GO\output")
+
+PROFILES: Dict[str, Dict[str, Any]] = {
     "discover": {
         "order": 1,
         "depth": "passive",
         "pentest_phase": "Reconhecimento passivo / Pré-engajamento",
         "iso_27001": ["5.7", "8.9"],
-        "nmap_args": [],
         "requires_nmap": False,
         "allow_wide_16": True,
         "max_recommended_hosts": 65536,
         "default_timeout": 15,
+        "nmap_args": [],
         "description": "Lista interfaces, rotas IPv4 privadas e disponibilidade do nmap.exe sem emitir pacotes.",
     },
     "ping-sweep": {
@@ -45,12 +43,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "discrete-discovery",
         "pentest_phase": "Host Discovery (Reconhecimento de rede)",
         "iso_27001": ["8.9", "8.20"],
-        "nmap_args": ["-sn", "-n", "-PE", "-T2"],
-        "wide_16_args": ["-sn", "-n", "-PE", "-T3"],
         "requires_nmap": True,
         "allow_wide_16": True,
         "max_recommended_hosts": 65536,
         "default_timeout": 180,
+        "nmap_args": ["-sn", "-n", "-PE", "-T2"],
         "description": "Descoberta discreta de hosts ativos em IP/32, range, /24 ou /16 sem DNS reverso.",
     },
     "arp-lan": {
@@ -58,11 +55,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "discrete-l2",
         "pentest_phase": "Host Discovery local (Camada 2)",
         "iso_27001": ["8.9", "8.20"],
-        "nmap_args": ["-sn", "-PR", "-n"],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 4096,
         "default_timeout": 120,
+        "nmap_args": ["-sn", "-PR", "-n"],
         "description": "Descoberta ARP em rede local direta para identificar IPs ativos, MAC e fabricante (NIC).",
     },
     "quick-ports": {
@@ -70,11 +67,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "discrete-ports",
         "pentest_phase": "Enumeração de portas (Top 100)",
         "iso_27001": ["8.9", "8.16"],
-        "nmap_args": ["-sT", "-F", "-n", "-T2", "--open"],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 1024,
         "default_timeout": 180,
+        "nmap_args": ["-sT", "-F", "-n", "-T2", "--open"],
         "description": "Varredura TCP discreta das top 100 portas em hosts únicos (/32 / IP), ranges ou /24.",
     },
     "web-ports": {
@@ -82,11 +79,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "targeted-web",
         "pentest_phase": "Enumeração de superfície HTTP/API",
         "iso_27001": ["8.9", "8.20", "8.23"],
-        "nmap_args": ["-sT", "-p", "80,443,5050,8080,8443,8787,18872", "-n", "-T2", "--open"],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 1024,
         "default_timeout": 180,
+        "nmap_args": ["-sT", "-p", "80,443,5050,8080,8443,8787,18872", "-n", "-T2", "--open"],
         "description": "Verifica portas HTTP/HTTPS, proxies, painéis e APIs internas nos alvos.",
     },
     "db-infra-ports": {
@@ -94,11 +91,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "targeted-infra-db",
         "pentest_phase": "Enumeração de infraestrutura e bancos",
         "iso_27001": ["8.9", "8.20"],
-        "nmap_args": ["-sT", "-p", "22,80,443,3306,5432,6379,27017,1433", "-n", "-T2", "--open"],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 1024,
         "default_timeout": 180,
+        "nmap_args": ["-sT", "-p", "22,80,443,3306,5432,6379,27017,1433", "-n", "-T2", "--open"],
         "description": "Localiza SSH, bancos de dados (MariaDB, PostgreSQL, MSSQL) e caches em alvos autorizados.",
     },
     "win-mgmt-ports": {
@@ -106,11 +103,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "targeted-windows",
         "pentest_phase": "Enumeração de hosts Windows / WinRM / RDP",
         "iso_27001": ["8.9", "8.20"],
-        "nmap_args": ["-sT", "-p", "135,139,445,3389,5985,5986", "-n", "-T2", "--open"],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 1024,
         "default_timeout": 180,
+        "nmap_args": ["-sT", "-p", "135,139,445,3389,5985,5986", "-n", "-T2", "--open"],
         "description": "Identifica hosts Windows (ex.: LAN02, estações e servidores) com RPC, SMB, RDP ou WinRM.",
     },
     "service-version": {
@@ -118,11 +115,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "deep-version",
         "pentest_phase": "Service & Version Enumeration",
         "iso_27001": ["5.7", "8.9"],
-        "nmap_args": ["-sT", "-sV", "--version-light", "-n", "-T2", "--open"],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 64,
         "default_timeout": 240,
+        "nmap_args": ["-sT", "-sV", "--version-light", "-n", "-T2", "--open"],
         "description": "Detecta serviço, produto e versão leve em portas abertas (recomendado para IP/32 ou poucos hosts).",
     },
     "http-probe-deep": {
@@ -130,20 +127,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "deep-http",
         "pentest_phase": "Enumeração profunda de serviços HTTP/HTTPS",
         "iso_27001": ["8.9", "8.23", "8.24"],
-        "nmap_args": [
-            "-sT",
-            "-p",
-            "80,443,8080,8443",
-            "-n",
-            "-T2",
-            "--script",
-            "http-title,http-headers",
-            "--open",
-        ],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 64,
         "default_timeout": 240,
+        "nmap_args": ["-sT", "-p", "80,443,8080,8443", "-n", "-T2", "--script", "http-title,http-headers", "--open"],
         "description": "Coleta título de página e cabeçalhos HTTP em serviços web de escopo reduzido.",
     },
     "deep-safe-audit": {
@@ -151,519 +139,717 @@ PROFILES: dict[str, dict[str, Any]] = {
         "depth": "deep-nse-safe",
         "pentest_phase": "Enumeração profunda não-intrusiva (NSE safe)",
         "iso_27001": ["8.9", "8.16", "5.28"],
-        "nmap_args": ["-sT", "--top-ports", "50", "-n", "-T2", "--script", "safe", "--open"],
         "requires_nmap": True,
         "allow_wide_16": False,
         "max_recommended_hosts": 32,
         "default_timeout": 300,
+        "nmap_args": ["-sT", "--top-ports", "50", "-n", "-T2", "--script", "safe", "--open"],
         "description": "Varredura mais profunda com scripts NSE seguros em host único (IP ou /32) ou faixa pequena.",
     },
 }
 
-
-def now_utc() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat()
+IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 
 
-def emit(payload: dict[str, Any], exit_code: int = 0) -> int:
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def run_stamp() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def emit_json(payload: Dict[str, Any], exit_code: int = 0) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    return exit_code
+    sys.stdout.flush()
+    sys.exit(exit_code)
 
 
-def error_payload(message: str, code: str) -> dict[str, Any]:
-    return {
-        "schema_version": SCHEMA_VERSION,
+def error_payload(
+    code: str,
+    message: str,
+    profile: Optional[str] = None,
+    target: Optional[str] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    data: Dict[str, Any] = {
+        "schema_version": SCRIPT_VERSION,
         "ok": False,
         "status": "error",
-        "timestamp": now_utc(),
+        "timestamp": utc_now_iso(),
         "error": {"code": code, "message": message},
     }
+    if profile:
+        data["profile"] = profile
+    if target:
+        data["target"] = target
+    if extra:
+        data.update(extra)
+    return data
 
 
-def find_nmap_executable() -> str | None:
-    found = shutil.which("nmap")
-    if found:
-        return found
-    if os.name == "nt":
-        candidates = [
-            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Nmap" / "nmap.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Nmap" / "nmap.exe",
-        ]
-        for path in candidates:
-            if path.is_file():
-                return str(path)
+def is_valid_ipv4(value: str) -> bool:
+    if not IPV4_RE.match(value.strip()):
+        return False
+    try:
+        ipaddress.IPv4Address(value.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def is_private_ipv4(addr: ipaddress.IPv4Address) -> bool:
+    return bool(addr.is_private and not addr.is_loopback and not addr.is_link_local and not addr.is_multicast)
+
+
+def find_nmap_executable() -> Optional[str]:
+    script_dir = Path(__file__).resolve().parent
+    candidate_paths = [
+        DEFAULT_AUTOM_BIN,
+        script_dir.parents[2] / "bin" / "nmap.exe" if len(script_dir.parents) >= 3 else Path(),
+        Path(r"C:\Program Files (x86)\Nmap\nmap.exe"),
+        Path(r"C:\Program Files\Nmap\nmap.exe"),
+    ]
+    for candidate in candidate_paths:
+        if candidate and str(candidate) != "." and candidate.is_file():
+            return str(candidate)
+    which_nmap = shutil.which("nmap") or shutil.which("nmap.exe")
+    return which_nmap or None
+
+
+def find_nmap_datadir(nmap_exe: str) -> Optional[str]:
+    exe_path = Path(nmap_exe)
+    for folder in [exe_path.parent, Path(r"C:\Program Files (x86)\Nmap"), Path(r"C:\Program Files\Nmap")]:
+        if (folder / "nmap-services").is_file() and (folder / "nmap-protocols").is_file():
+            return str(folder)
     return None
 
 
-def discover_interfaces() -> list[dict[str, Any]]:
-    """Return interface addresses visible to the OS using the standard library."""
-    found: dict[str, set[str]] = {}
+def _decode_system_output(raw: bytes) -> str:
+    for enc in ("utf-8", "cp1252", "cp850", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def parse_windows_routes() -> Tuple[List[Dict[str, str]], List[str]]:
+    routes: List[Dict[str, str]] = []
+    gateways: List[str] = []
     try:
-        hostnames = {socket.gethostname(), "localhost"}
-        for hostname in hostnames:
-            for item in socket.getaddrinfo(hostname, None, type=socket.SOCK_DGRAM):
-                address = item[4][0].split("%", 1)[0]
-                try:
-                    ip = ipaddress.ip_address(address)
-                except ValueError:
-                    continue
-                if ip.is_loopback or ip.is_unspecified:
-                    continue
-                found.setdefault("addresses-visible-to-python", set()).add(str(ip))
-    except OSError:
-        pass
+        proc = subprocess.run(["route", "print", "-4"], capture_output=True, timeout=10)
+    except Exception:
+        return routes, gateways
 
-    rows = []
-    for name, addresses in sorted(found.items()):
-        rows.append({
-            "name": name,
-            "type": "unknown",
-            "addresses": sorted(addresses),
-            "note": "Inventário básico da biblioteca padrão; não identifica com fiabilidade o tipo físico da interface nem todas as rotas.",
-        })
-    return rows
+    text = _decode_system_output(proc.stdout or b"")
+    seen_routes = set()
+    seen_gw = set()
 
-
-def discover_routes() -> tuple[list[dict[str, Any]], str | None]:
-    """Read OS routing table when supported; never launch a scan."""
-    commands: list[list[str]]
-    if os.name == "nt":
-        commands = [["route", "print", "-4"]]
-    else:
-        commands = [["ip", "-j", "route", "show"], ["ip", "route", "show"]]
-
-    for command in commands:
-        if shutil.which(command[0]) is None:
-            continue
-        try:
-            proc = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if proc.returncode != 0:
-            continue
-        try:
-            if command[1:3] == ["-j", "route"]:
-                parsed = json.loads(proc.stdout)
-                routes = []
-                for route in parsed:
-                    dst = route.get("dst")
-                    if not dst or dst == "default":
-                        continue
-                    try:
-                        network = ipaddress.ip_network(dst, strict=False)
-                    except ValueError:
-                        continue
-                    if network.is_private:
-                        routes.append({
-                            "network": str(network),
-                            "interface": route.get("dev"),
-                            "source": route.get("prefsrc"),
-                            "discovery_source": "ip-route",
-                        })
-                return routes, None
-            if os.name == "nt":
-                routes = parse_windows_routes(proc.stdout)
-                return routes, None
-            routes = parse_ip_route_text(proc.stdout)
-            return routes, None
-        except (ValueError, TypeError):
-            continue
-    return [], "Não foi possível obter a tabela de rotas com os comandos disponíveis."
-
-
-def parse_windows_routes(output: str) -> list[dict[str, Any]]:
-    """Parse IPv4 network/mask pairs from `route print -4` output."""
-    routes: list[dict[str, Any]] = []
-    in_table = False
-    for line in output.splitlines():
-        if ("Network Destination" in line and "Netmask" in line) or (
-            "Destino de rede" in line and "M" in line
-        ):
-            in_table = True
-            continue
-        if not in_table:
-            continue
-        parts = line.split()
+    for line in text.splitlines():
+        clean_line = re.sub(r"\bNo\s+v[íi]nculo\b", "On-link", line, flags=re.IGNORECASE)
+        clean_line = re.sub(r"\bOn-link\b", "On-link", clean_line, flags=re.IGNORECASE)
+        parts = clean_line.split()
         if len(parts) < 4:
-            if routes:
-                break
             continue
+
+        dest, mask, gw = parts[0], parts[1], parts[2]
+        metric = parts[4] if (gw == "On-link" and len(parts) >= 5) else parts[3]
+
+        if not (is_valid_ipv4(dest) and is_valid_ipv4(mask)):
+            continue
+        if gw != "On-link" and not is_valid_ipv4(gw):
+            continue
+        if not re.match(r"^\d+$", metric):
+            continue
+
         try:
-            network = ipaddress.ip_network(f"{parts[0]}/{parts[1]}", strict=False)
+            dest_ip = ipaddress.IPv4Address(dest)
+            mask_ip = ipaddress.IPv4Address(mask)
         except ValueError:
             continue
-        if network.is_private and network.prefixlen > 0:
-            routes.append({
-                "network": str(network),
-                "gateway": parts[2],
-                "interface_address": parts[3],
-                "discovery_source": "route-print",
+
+        if gw != "On-link":
+            gw_ip = ipaddress.IPv4Address(gw)
+            if is_private_ipv4(gw_ip) and str(gw_ip) not in seen_gw:
+                seen_gw.add(str(gw_ip))
+                gateways.append(str(gw_ip))
+
+        if dest_ip == ipaddress.IPv4Address("0.0.0.0") or dest_ip.is_multicast:
+            continue
+
+        if is_private_ipv4(dest_ip):
+            try:
+                cidr = str(ipaddress.IPv4Network(f"{dest_ip}/{mask_ip}", strict=False))
+            except ValueError:
+                cidr = f"{dest_ip}/{mask_ip}"
+            route_key = (cidr, gw, metric)
+            if route_key not in seen_routes:
+                seen_routes.add(route_key)
+                routes.append({"network": cidr, "gateway": gw, "metric": metric})
+
+    return routes, gateways
+
+
+def discover_local_network() -> Dict[str, Any]:
+    interfaces: List[Dict[str, Any]] = []
+    local_ipv4s: List[str] = []
+    warnings: List[str] = []
+
+    try:
+        import socket
+        hostname = socket.gethostname()
+        v4_set: List[str] = []
+        v6_set: List[str] = []
+        for item in socket.getaddrinfo(hostname, None):
+            sockaddr = item[4]
+            if not sockaddr:
+                continue
+            ip_str = str(sockaddr[0]).split("%")[0]
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+            except ValueError:
+                continue
+            if ip_obj.version == 4 and not ip_obj.is_loopback and ip_str not in v4_set:
+                v4_set.append(ip_str)
+            elif ip_obj.version == 6 and not ip_obj.is_loopback and ip_str not in v6_set:
+                v6_set.append(ip_str)
+        local_ipv4s = v4_set
+        if v4_set or v6_set:
+            interfaces.append({
+                "name": "addresses-visible-to-python",
+                "type": "unknown",
+                "addresses": v4_set + v6_set,
+                "note": "Inventário básico da biblioteca padrão; não identifica com fiabilidade o tipo físico da interface nem todas as rotas.",
             })
-    unique: dict[tuple[str, str], dict[str, Any]] = {}
-    for route in routes:
-        key = (route["network"], route.get("interface_address", ""))
-        unique[key] = route
-    return list(unique.values())
+    except Exception as exc:
+        warnings.append(f"Falha ao listar endereços locais: {exc}")
 
+    private_routes, gateways_seen = parse_windows_routes() if os.name == "nt" else ([], [])
 
-def parse_ip_route_text(output: str) -> list[dict[str, Any]]:
-    routes = []
-    for line in output.splitlines():
-        parts = line.split()
-        if not parts or parts[0] in {"default", "unreachable", "blackhole"}:
-            continue
+    suggested_targets: List[str] = []
+    for ip_str in local_ipv4s:
         try:
-            network = ipaddress.ip_network(parts[0], strict=False)
+            ip_obj = ipaddress.IPv4Address(ip_str)
+            if is_private_ipv4(ip_obj):
+                net24 = str(ipaddress.IPv4Network(f"{ip_str}/24", strict=False))
+                if net24 not in suggested_targets:
+                    suggested_targets.append(net24)
         except ValueError:
             continue
-        if not network.is_private:
-            continue
-        row: dict[str, Any] = {"network": str(network), "discovery_source": "ip-route"}
-        if "dev" in parts:
-            row["interface"] = parts[parts.index("dev") + 1]
-        if "src" in parts:
-            row["source"] = parts[parts.index("src") + 1]
-        routes.append(row)
-    return routes
 
+    for fallback_net in ("192.168.1.0/24", "192.168.200.0/24", "10.0.0.0/24"):
+        if fallback_net not in suggested_targets:
+            suggested_targets.append(fallback_net)
 
-def profiles_catalog() -> list[dict[str, Any]]:
-    rows = []
-    for name, meta in sorted(PROFILES.items(), key=lambda kv: kv[1]["order"]):
-        rows.append({
-            "profile": name,
-            "order": meta["order"],
-            "depth": meta["depth"],
-            "pentest_phase": meta["pentest_phase"],
-            "iso_27001": meta["iso_27001"],
-            "allow_wide_16": meta["allow_wide_16"],
-            "max_recommended_hosts": meta["max_recommended_hosts"],
-            "default_timeout": meta["default_timeout"],
-            "description": meta["description"],
-        })
-    return rows
-
-
-def discover() -> dict[str, Any]:
-    interfaces = discover_interfaces()
-    routes, warning = discover_routes()
-    gateways = sorted({
-        r["gateway"]
-        for r in routes
-        if r.get("network") == "0.0.0.0/0" or (r.get("gateway") and r.get("gateway") != "0.0.0.0")
-    })
     return {
-        "schema_version": SCHEMA_VERSION,
-        "ok": True,
-        "status": "discovered",
-        "timestamp": now_utc(),
-        "nmap_available": find_nmap_executable() is not None,
         "interfaces": interfaces,
-        "gateways_seen": gateways,
-        "private_routes": routes,
-        "suggested_targets": DEFAULT_SUGGESTIONS,
-        "profiles_available": profiles_catalog(),
-        "warnings": [warning] if warning else [],
-        "note": "Redes descobertas ou sugeridas não são autorização para as analisar. Confirme o escopo com o responsável pela rede.",
+        "gateways_seen": gateways_seen,
+        "private_routes": private_routes,
+        "suggested_targets": suggested_targets,
+        "warnings": warnings,
     }
 
 
-def effective_max_hosts(profile_name: str, requested_max: int) -> int:
-    meta = PROFILES[profile_name]
-    rec = int(meta["max_recommended_hosts"])
-    # Se o usuário passou explicitamente --max-hosts maior que o padrão, respeita até o teto do perfil.
-    if requested_max > MAX_HOSTS_DEFAULT:
-        return min(requested_max, rec)
-    if meta["allow_wide_16"]:
-        return max(requested_max, min(MAX_HOSTS_WIDE_DISCOVERY, rec))
-    return min(requested_max, rec)
+def parse_and_validate_target(
+    raw_target: str,
+    profile_cfg: Dict[str, Any],
+    max_hosts_override: Optional[int] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    target = raw_target.strip()
+    if not target:
+        return None, error_payload("INVALID_TARGET", "Alvo vazio ou inválido.", target=raw_target)
+    if any(ch in target for ch in (";", "&", "|", "`", "$", "(", ")", "<", ">", " ")):
+        return None, error_payload("INVALID_TARGET", "Caracteres inválidos no alvo.", target=target)
 
+    allow_wide_16 = bool(profile_cfg.get("allow_wide_16", False))
+    max_hosts = max_hosts_override if max_hosts_override is not None else int(
+        profile_cfg.get("max_recommended_hosts", DEFAULT_MAX_HOSTS)
+    )
 
-def parse_targets(raw_targets: list[str], profile_name: str, requested_max_hosts: int) -> tuple[list[dict[str, Any]], list[str]]:
-    effective_max = effective_max_hosts(profile_name, requested_max_hosts)
-    meta = PROFILES[profile_name]
-    resolved: list[dict[str, Any]] = []
-    warnings: list[str] = []
-    total = 0
+    if "-" in target and "/" not in target:
+        parts = target.split("-")
+        if len(parts) != 2 or not is_valid_ipv4(parts[0]) or not is_valid_ipv4(parts[1]):
+            return None, error_payload(
+                "INVALID_TARGET_RANGE",
+                "Range IPv4 inválido. Use formato IP_INICIAL-IP_FINAL (ex.: 192.168.200.1-192.168.200.50).",
+                target=target,
+            )
+        start_ip = ipaddress.IPv4Address(parts[0].strip())
+        end_ip = ipaddress.IPv4Address(parts[1].strip())
+        if int(end_ip) < int(start_ip):
+            return None, error_payload("INVALID_TARGET_RANGE", "IP final menor que o IP inicial.", target=target)
+        if not (is_private_ipv4(start_ip) and is_private_ipv4(end_ip)):
+            return None, error_payload(
+                "NON_PRIVATE_TARGET",
+                "Apenas endereços IPv4 privados (RFC 1918 / CGNAT privado) são permitidos.",
+                target=target,
+            )
+        host_count = int(end_ip) - int(start_ip) + 1
+        if host_count > max_hosts:
+            return None, error_payload(
+                "TARGET_TOO_LARGE",
+                f"Quantidade de hosts ({host_count}) excede o limite permitido ({max_hosts}) para o perfil.",
+                target=target,
+            )
+        return {
+            "normalized_target": f"{start_ip}-{end_ip}",
+            "target_type": "range",
+            "host_count": host_count,
+            "nmap_target": f"{start_ip}-{end_ip}",
+        }, None
 
-    for raw in raw_targets:
-        value = raw.strip()
-        if not value:
-            raise ValueError("Foi fornecido um alvo vazio.")
-        try:
-            if "-" in value and "/" not in value:
-                first_text, last_text = value.split("-", 1)
-                first = ipaddress.ip_address(first_text.strip())
-                last = ipaddress.ip_address(last_text.strip())
-                if first.version != 4 or last.version != 4 or int(last) < int(first):
-                    raise ValueError(f"Intervalo IPv4 inválido: {value}")
-                count = int(last) - int(first) + 1
-                if count > effective_max:
-                    raise ValueError(f"O intervalo {value} ({count} IPs) excede o limite de {effective_max} para o perfil '{profile_name}'.")
-                addresses = [first + i for i in range(count)]
-                if not all(address.is_private for address in addresses):
-                    raise ValueError(f"O intervalo {value} deve conter apenas endereços IPv4 privados.")
-                scope_kind = "single_host" if count == 1 else "ip_range"
-                entry = {
-                    "kind": "range",
-                    "scope_kind": scope_kind,
-                    "start": str(first),
-                    "end": str(last),
-                    "address_count": count,
-                    "nmap_target": str(first) if count == 1 else value,
-                }
-            elif "/" in value:
-                network = ipaddress.ip_network(value, strict=False)
-                if network.version != 4 or not network.is_private:
-                    raise ValueError(f"O alvo CIDR deve ser uma rede IPv4 privada: {value}")
-                if network.prefixlen == 32:
-                    ip_str = str(network.network_address)
-                    addresses = [network.network_address]
-                    count = 1
-                    entry = {
-                        "kind": "cidr_32",
-                        "scope_kind": "single_host",
-                        "cidr": f"{ip_str}/32",
-                        "address": ip_str,
-                        "address_count": 1,
-                        "nmap_target": ip_str,
-                    }
-                else:
-                    if network.prefixlen < 24 and not meta["allow_wide_16"]:
-                        raise ValueError(
-                            f"Bloco amplo {network} (/{network.prefixlen}) não permitido no perfil '{profile_name}'. "
-                            f"Use 'ping-sweep' para descoberta em /16 ou fatie em /24 ou alvos únicos (/32 ou IP direto)."
-                        )
-                    count = network.num_addresses
-                    if count > effective_max:
-                        raise ValueError(f"A rede {network} ({count} endereços) excede o limite de {effective_max} para o perfil '{profile_name}'.")
-                    addresses = list(network.hosts()) if network.prefixlen < 31 else list(network)
-                    scope_kind = f"cidr_{network.prefixlen}"
-                    entry = {
-                        "kind": "cidr",
-                        "scope_kind": scope_kind,
-                        "network": str(network),
-                        "prefixlen": network.prefixlen,
-                        "address_count": count,
-                        "nmap_target": str(network),
-                    }
-                    if network.prefixlen <= 16:
-                        warnings.append(f"Escopo amplo {network} detectado: use descoberta discreta e fatie em /24 ou /32 para scans profundos.")
-            else:
-                address = ipaddress.ip_address(value)
-                if address.version != 4 or not address.is_private:
-                    raise ValueError(f"O alvo deve ser um endereço IPv4 privado: {value}")
-                ip_str = str(address)
-                addresses = [address]
-                count = 1
-                entry = {
-                    "kind": "direct_ip",
-                    "scope_kind": "single_host",
-                    "address": ip_str,
-                    "normalized_cidr": f"{ip_str}/32",
-                    "address_count": 1,
-                    "nmap_target": ip_str,
-                }
-        except (ipaddress.AddressValueError, ipaddress.NetmaskValueError) as exc:
-            raise ValueError(f"Alvo inválido: {value}") from exc
-
-        total += len(addresses)
-        if total > effective_max:
-            raise ValueError(f"Os alvos combinados ({total} hosts) excedem o limite de {effective_max} para o perfil '{profile_name}'.")
-        resolved.append(entry)
-
-    if not resolved:
-        raise ValueError("Informe pelo menos um alvo.")
-    return resolved, warnings
-
-
-def parse_xml_hosts(xml_text: str) -> list[dict[str, Any]]:
     try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as exc:
-        raise RuntimeError("Nmap não devolveu XML válido.") from exc
+        if "/" in target:
+            net = ipaddress.IPv4Network(target, strict=False)
+            if net.prefixlen < 16:
+                return None, error_payload("CIDR_TOO_BROAD", "Prefixo CIDR menor que /16 não é permitido.", target=target)
+            if net.prefixlen == 16 and not allow_wide_16:
+                return None, error_payload(
+                    "WIDE_16_NOT_ALLOWED_FOR_PROFILE",
+                    "Este perfil não permite sub-redes /16; use /24, range ou host único.",
+                    target=target,
+                )
+            if not is_private_ipv4(net.network_address):
+                return None, error_payload("NON_PRIVATE_TARGET", "Apenas redes IPv4 privadas são permitidas.", target=target)
+            host_count = net.num_addresses if net.prefixlen == 32 else max(net.num_addresses - 2, 1)
+            if host_count > max_hosts:
+                return None, error_payload(
+                    "TARGET_TOO_LARGE",
+                    f"Quantidade de hosts ({host_count}) excede o limite ({max_hosts}) para o perfil.",
+                    target=target,
+                )
+            return {
+                "normalized_target": str(net),
+                "target_type": "host_32" if net.prefixlen == 32 else f"cidr_{net.prefixlen}",
+                "host_count": host_count,
+                "nmap_target": str(net),
+            }, None
 
-    hosts: list[dict[str, Any]] = []
-    for host in root.findall("host"):
-        status_node = host.find("status")
-        addresses = [item.attrib for item in host.findall("address")]
-        hostnames = [item.attrib.get("name") for item in host.findall("hostnames/hostname") if item.attrib.get("name")]
-        ipv4 = next((item.get("addr") for item in addresses if item.get("addrtype") == "ipv4"), None)
-        mac_node = next((item for item in addresses if item.get("addrtype") == "mac"), None)
+        ip_obj = ipaddress.IPv4Address(target)
+        if not is_private_ipv4(ip_obj):
+            return None, error_payload("NON_PRIVATE_TARGET", "Apenas endereços IPv4 privados são permitidos.", target=target)
+        return {
+            "normalized_target": str(ip_obj),
+            "target_type": "single_ip",
+            "host_count": 1,
+            "nmap_target": str(ip_obj),
+        }, None
+    except ValueError as exc:
+        return None, error_payload("INVALID_TARGET", f"Alvo IPv4 inválido: {exc}", target=target)
 
-        open_ports: list[dict[str, Any]] = []
-        for port_el in host.findall("ports/port"):
-            state_el = port_el.find("state")
-            state_val = state_el.attrib.get("state", "unknown") if state_el is not None else "unknown"
-            svc_el = port_el.find("service")
-            svc_info = dict(svc_el.attrib) if svc_el is not None else {}
 
-            script_hits: list[dict[str, str]] = []
-            for scr_el in port_el.findall("script"):
-                script_hits.append({
-                    "id": scr_el.attrib.get("id", ""),
-                    "output": scr_el.attrib.get("output", "").strip(),
-                })
+def parse_xml_hosts(xml_text: str) -> List[Dict[str, Any]]:
+    hosts: List[Dict[str, Any]] = []
+    if not xml_text.strip():
+        return hosts
+    root = ET.fromstring(xml_text)
+    for host_el in root.findall("host"):
+        status_el = host_el.find("status")
+        state = status_el.attrib.get("state", "unknown") if status_el is not None else "unknown"
+        ipv4_addr = None
+        mac_addr = None
+        vendor = None
+        for addr_el in host_el.findall("address"):
+            addr_type = addr_el.attrib.get("addrtype", "")
+            addr_val = addr_el.attrib.get("addr", "")
+            if addr_type == "ipv4" and addr_val:
+                ipv4_addr = addr_val
+            elif addr_type == "mac" and addr_val:
+                mac_addr = addr_val
+                vendor = addr_el.attrib.get("vendor") or None
 
-            open_ports.append({
-                "port": int(port_el.attrib.get("portid", "0") or "0"),
-                "protocol": port_el.attrib.get("protocol", "tcp"),
-                "state": state_val,
-                "reason": state_el.attrib.get("reason") if state_el is not None else None,
-                "service": svc_info.get("name"),
-                "product": svc_info.get("product"),
-                "version": svc_info.get("version"),
-                "extrainfo": svc_info.get("extrainfo"),
-                "scripts": script_hits,
-            })
+        hostnames: List[str] = []
+        hostnames_el = host_el.find("hostnames")
+        if hostnames_el is not None:
+            for hn_el in hostnames_el.findall("hostname"):
+                name = hn_el.attrib.get("name", "").strip()
+                if name and name not in hostnames:
+                    hostnames.append(name)
 
-        host_scripts: list[dict[str, str]] = []
-        for scr_el in host.findall("hostscript/script"):
-            host_scripts.append({
-                "id": scr_el.attrib.get("id", ""),
-                "output": scr_el.attrib.get("output", "").strip(),
-            })
+        ports_list: List[Dict[str, Any]] = []
+        ports_el = host_el.find("ports")
+        if ports_el is not None:
+            for port_el in ports_el.findall("port"):
+                protocol = port_el.attrib.get("protocol", "tcp")
+                try:
+                    port_num = int(port_el.attrib.get("portid", "0"))
+                except ValueError:
+                    port_num = 0
+                p_state_el = port_el.find("state")
+                p_state = p_state_el.attrib.get("state", "unknown") if p_state_el is not None else "unknown"
+                svc_el = port_el.find("service")
+                service_info: Optional[Dict[str, Any]] = None
+                if svc_el is not None:
+                    svc_name = svc_el.attrib.get("name")
+                    svc_product = svc_el.attrib.get("product")
+                    svc_version = svc_el.attrib.get("version")
+                    svc_extrainfo = svc_el.attrib.get("extrainfo")
+                    if any([svc_name, svc_product, svc_version, svc_extrainfo]):
+                        service_info = {
+                            "name": svc_name or None,
+                            "product": svc_product or None,
+                            "version": svc_version or None,
+                            "extrainfo": svc_extrainfo or None,
+                        }
+                scripts_out: List[Dict[str, str]] = []
+                for scr_el in port_el.findall("script"):
+                    scr_id = scr_el.attrib.get("id", "")
+                    scr_output = scr_el.attrib.get("output", "")
+                    if scr_id:
+                        scripts_out.append({"id": scr_id, "output": scr_output})
+                port_entry: Dict[str, Any] = {"port": port_num, "protocol": protocol, "state": p_state}
+                if service_info:
+                    port_entry["service"] = service_info
+                if scripts_out:
+                    port_entry["scripts"] = scripts_out
+                ports_list.append(port_entry)
 
         hosts.append({
-            "ipv4": ipv4,
-            "mac": mac_node.get("addr") if mac_node is not None else None,
-            "mac_vendor": mac_node.get("vendor") if mac_node is not None else None,
-            "status": status_node.attrib.get("state", "unknown") if status_node is not None else "unknown",
-            "reason": status_node.attrib.get("reason") if status_node is not None else None,
+            "ip": ipv4_addr,
+            "state": state,
+            "mac": mac_addr,
+            "vendor": vendor,
             "hostnames": hostnames,
-            "addresses": addresses,
-            "open_ports": open_ports,
-            "open_port_count": len(open_ports),
-            "host_scripts": host_scripts,
+            "ports": ports_list,
         })
-
     return hosts
 
 
-def run_nmap_scan(
-    targets: list[str],
-    profile_name: str,
-    requested_max_hosts: int,
-    timeout: int | None,
-) -> dict[str, Any]:
+def _atomic_write_json(target_file: Path, payload: Dict[str, Any]) -> None:
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=str(target_file.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, str(target_file))
+    except Exception:
+        try:
+            if os.path.exists(tmp_name):
+                os.remove(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def persist_output_artifacts(
+    output_root: Optional[Path],
+    kind: str,
+    profile_name: Optional[str],
+    iso_controls: List[str],
+    payload: Dict[str, Any],
+    stamp: str,
+) -> Dict[str, Any]:
+    if not output_root:
+        return {"enabled": False, "written": []}
+    security_latest = output_root / "latest" / "security"
+    runs_dir = output_root / "runs"
+    written: List[str] = []
+
+    if kind == "discover":
+        latest_file = security_latest / "nmap_discover.json"
+        run_file = runs_dir / f"nmap-discover-{stamp}.json"
+    else:
+        latest_file = security_latest / "nmap_scan.json"
+        slug = (profile_name or "scan").replace("_", "-")
+        run_file = runs_dir / f"nmap-{slug}-{stamp}.json"
+
+    _atomic_write_json(latest_file, payload)
+    written.append(str(latest_file))
+    _atomic_write_json(run_file, payload)
+    written.append(str(run_file))
+
+    if kind == "scan" and iso_controls:
+        for ctrl in iso_controls:
+            clean_ctrl = ctrl.strip()
+            if not clean_ctrl:
+                continue
+            iso_latest = security_latest / f"iso-{clean_ctrl}.json"
+            iso_run = runs_dir / f"iso-{clean_ctrl}-{stamp}.json"
+            _atomic_write_json(iso_latest, payload)
+            written.append(str(iso_latest))
+            _atomic_write_json(iso_run, payload)
+            written.append(str(iso_run))
+
+    return {
+        "enabled": True,
+        "output_root": str(output_root),
+        "latest_file": str(latest_file),
+        "run_file": str(run_file),
+        "written": written,
+    }
+
+
+def profiles_summary_list() -> List[Dict[str, Any]]:
+    ordered = sorted(PROFILES.items(), key=lambda item: item[1]["order"])
+    return [
+        {
+            "profile": name,
+            "order": cfg["order"],
+            "depth": cfg["depth"],
+            "pentest_phase": cfg["pentest_phase"],
+            "iso_27001": cfg["iso_27001"],
+            "allow_wide_16": cfg["allow_wide_16"],
+            "max_recommended_hosts": cfg["max_recommended_hosts"],
+            "default_timeout": cfg["default_timeout"],
+            "description": cfg["description"],
+        }
+        for name, cfg in ordered
+    ]
+
+
+def resolve_output_root(raw_arg: Optional[str]) -> Optional[Path]:
+    if raw_arg:
+        cleaned = raw_arg.strip()
+        if cleaned.lower() in ("none", "off", "false", "disable", "disabled"):
+            return None
+        return Path(cleaned)
+    env_val = os.environ.get("AGENT_GO_OUTPUT_DIR", "").strip()
+    if env_val:
+        if env_val.lower() in ("none", "off", "false", "disable", "disabled"):
+            return None
+        return Path(env_val)
+    return DEFAULT_OUTPUT_ROOT
+
+
+def cmd_profiles(_: argparse.Namespace) -> None:
+    emit_json({
+        "schema_version": SCRIPT_VERSION,
+        "ok": True,
+        "status": "profiles",
+        "timestamp": utc_now_iso(),
+        "framework": "ISO/IEC 27001:2022",
+        "profiles": profiles_summary_list(),
+    })
+
+
+def cmd_discover(args: argparse.Namespace) -> None:
+    nmap_path = find_nmap_executable()
+    net_info = discover_local_network()
+    stamp = run_stamp()
+    output_root = resolve_output_root(getattr(args, "output_dir", None))
+
+    payload: Dict[str, Any] = {
+        "schema_version": SCRIPT_VERSION,
+        "ok": True,
+        "status": "discovered",
+        "timestamp": utc_now_iso(),
+        "nmap_available": bool(nmap_path),
+        "nmap_path": nmap_path,
+        "interfaces": net_info["interfaces"],
+        "gateways_seen": net_info["gateways_seen"],
+        "private_routes": net_info["private_routes"],
+        "suggested_targets": net_info["suggested_targets"],
+        "profiles_available": profiles_summary_list(),
+        "warnings": net_info["warnings"],
+        "note": "Redes descobertas ou sugeridas não são autorização para as analisar. Confirme o escopo com o responsável pela rede.",
+    }
+
+    if output_root:
+        try:
+            payload["artifacts"] = persist_output_artifacts(
+                output_root=output_root,
+                kind="discover",
+                profile_name="discover",
+                iso_controls=PROFILES["discover"]["iso_27001"],
+                payload=payload,
+                stamp=stamp,
+            )
+        except Exception as exc:
+            payload["warnings"].append(f"Falha ao persistir em {output_root}: {exc}")
+
+    emit_json(payload)
+
+
+def cmd_scan(args: argparse.Namespace) -> None:
+    profile_name = args.profile
     if profile_name not in PROFILES:
-        raise ValueError(f"Perfil desconhecido: {profile_name}. Disponíveis: {', '.join(PROFILES.keys())}")
-    if profile_name == "discover":
-        return discover()
+        emit_json(error_payload("UNKNOWN_PROFILE", f"Perfil desconhecido: {profile_name}", profile=profile_name), exit_code=1)
+
+    profile_cfg = PROFILES[profile_name]
+
+    if not args.confirm_authorized:
+        emit_json(
+            error_payload(
+                "AUTHORIZATION_REQUIRED",
+                "Execução bloqueada: informe --confirm-authorized após confirmar autorização explícita para o alvo privado.",
+                profile=profile_name,
+                target=args.target,
+            ),
+            exit_code=1,
+        )
+
+    target_info, target_err = parse_and_validate_target(args.target, profile_cfg, args.max_hosts)
+    if target_err:
+        emit_json(target_err, exit_code=1)
+    assert target_info is not None
 
     nmap_path = find_nmap_executable()
     if not nmap_path:
-        raise RuntimeError("Nmap não encontrado no PATH nem nos caminhos padrão do Windows.")
+        emit_json(
+            error_payload(
+                "NMAP_NOT_FOUND",
+                "Binário nmap.exe não encontrado em C:\\AUTOM\\bin, PATH ou diretórios padrão do Nmap.",
+                profile=profile_name,
+                target=target_info["normalized_target"],
+            ),
+            exit_code=1,
+        )
+    assert nmap_path is not None
 
-    meta = PROFILES[profile_name]
-    parsed_targets, scope_warnings = parse_targets(targets, profile_name, requested_max_hosts)
-    nmap_targets = [item["nmap_target"] for item in parsed_targets]
+    timeout_sec = args.timeout if args.timeout is not None else int(profile_cfg.get("default_timeout", DEFAULT_TIMEOUT))
+    base_args = list(profile_cfg["nmap_args"])
+    if profile_name == "ping-sweep" and target_info["target_type"] == "cidr_16":
+        base_args = ["-sn", "-n", "-PE", "-T3"]
 
-    is_wide_16 = any(item.get("prefixlen") is not None and item.get("prefixlen") <= 16 for item in parsed_targets)
-    base_args = list(meta["wide_16_args"]) if (is_wide_16 and meta.get("wide_16_args")) else list(meta["nmap_args"])
-    effective_timeout = int(timeout) if timeout is not None else int(meta["default_timeout"])
-    if is_wide_16 and timeout is None:
-        effective_timeout = max(effective_timeout, 300)
+    datadir = find_nmap_datadir(nmap_path)
+    datadir_args = ["--datadir", datadir] if datadir else []
+    cmd = [nmap_path, *datadir_args, *base_args, "-oX", "-", target_info["nmap_target"]]
 
-    argv = [nmap_path, *base_args, "-oX", "-", *nmap_targets]
-    completed = subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=effective_timeout,
-        check=False,
-    )
-    if completed.returncode not in (0, 1):
-        detail = completed.stderr.strip()[-2000:]
-        raise RuntimeError(f"Nmap terminou com código {completed.returncode}: {detail}")
+    started_at = utc_now_iso()
+    t0 = time.monotonic()
 
-    hosts = parse_xml_hosts(completed.stdout)
-    total_open_ports = sum(h["open_port_count"] for h in hosts)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        emit_json(
+            error_payload(
+                "NMAP_TIMEOUT",
+                f"Tempo limite de {timeout_sec}s excedido durante a execução do Nmap.",
+                profile=profile_name,
+                target=target_info["normalized_target"],
+                extra={"started_at": started_at, "duration_ms": duration_ms, "command": cmd},
+            ),
+            exit_code=1,
+        )
+    except Exception as exc:
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        emit_json(
+            error_payload(
+                "NMAP_EXECUTION_ERROR",
+                f"Falha ao executar nmap: {exc}",
+                profile=profile_name,
+                target=target_info["normalized_target"],
+                extra={"started_at": started_at, "duration_ms": duration_ms, "command": cmd},
+            ),
+            exit_code=1,
+        )
 
-    warnings = list(scope_warnings)
-    warnings.append("Varredura discreta (-n e timing controlado) pode não detectar hosts offline ou que bloqueiem probes.")
+    duration_ms = int((time.monotonic() - t0) * 1000)
+    stdout_text = _decode_system_output(proc.stdout or b"")
+    stderr_text = _decode_system_output(proc.stderr or b"").strip()
 
-    return {
-        "schema_version": SCHEMA_VERSION,
+    if proc.returncode != 0 and "<nmaprun" not in stdout_text:
+        emit_json(
+            error_payload(
+                "NMAP_NONZERO_EXIT",
+                f"Nmap retornou código {proc.returncode}.",
+                profile=profile_name,
+                target=target_info["normalized_target"],
+                extra={"started_at": started_at, "duration_ms": duration_ms, "command": cmd, "stderr": stderr_text[:2000]},
+            ),
+            exit_code=1,
+        )
+
+    try:
+        hosts = parse_xml_hosts(stdout_text)
+    except ET.ParseError as exc:
+        emit_json(
+            error_payload(
+                "XML_PARSE_ERROR",
+                f"Falha ao interpretar saída XML do Nmap: {exc}",
+                profile=profile_name,
+                target=target_info["normalized_target"],
+                extra={"started_at": started_at, "duration_ms": duration_ms, "command": cmd, "stderr": stderr_text[:2000]},
+            ),
+            exit_code=1,
+        )
+
+    hosts_up = sum(1 for h in hosts if h.get("state") == "up")
+    open_ports_total = sum(1 for h in hosts for p in h.get("ports", []) if p.get("state") == "open")
+
+    warnings: List[str] = []
+    if proc.returncode != 0:
+        warnings.append(f"Nmap encerrou com código {proc.returncode}; resultados parciais podem ter sido coletados.")
+    if stderr_text:
+        warnings.append(stderr_text[:1000])
+
+    stamp = run_stamp()
+    output_root = resolve_output_root(getattr(args, "output_dir", None))
+    iso_controls = list(profile_cfg.get("iso_27001", []))
+
+    payload: Dict[str, Any] = {
+        "schema_version": SCRIPT_VERSION,
         "ok": True,
         "status": "completed",
-        "timestamp": now_utc(),
-        "compliance": {
-            "framework": "ISO/IEC 27001:2022",
-            "controls": meta["iso_27001"],
-            "pentest_phase": meta["pentest_phase"],
-        },
-        "scan": {
-            "profile": profile_name,
-            "depth": meta["depth"],
-            "targets": parsed_targets,
-            "nmap_arguments": [*base_args, "-oX", "-"],
-            "timeout_seconds": effective_timeout,
-            "authorization_confirmed": True,
-        },
+        "timestamp": utc_now_iso(),
+        "started_at": started_at,
+        "duration_ms": duration_ms,
+        "profile": profile_name,
+        "depth": profile_cfg["depth"],
+        "pentest_phase": profile_cfg["pentest_phase"],
+        "iso_27001": iso_controls,
+        "target": target_info["normalized_target"],
+        "target_type": target_info["target_type"],
+        "host_count_estimate": target_info["host_count"],
+        "command": cmd,
         "summary": {
-            "hosts_reported": len(hosts),
-            "up": sum(host["status"] == "up" for host in hosts),
-            "total_open_ports": total_open_ports,
+            "hosts_total_parsed": len(hosts),
+            "hosts_up": hosts_up,
+            "open_ports_total": open_ports_total,
         },
         "hosts": hosts,
         "warnings": warnings,
     }
 
+    if output_root:
+        try:
+            payload["artifacts"] = persist_output_artifacts(
+                output_root=output_root,
+                kind="scan",
+                profile_name=profile_name,
+                iso_controls=iso_controls,
+                payload=payload,
+                stamp=stamp,
+            )
+        except Exception as exc:
+            payload["warnings"].append(f"Falha ao persistir em {output_root}: {exc}")
 
-def positive_int(value: str) -> int:
-    try:
-        result = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("Tem de ser um número inteiro.") from exc
-    if result <= 0:
-        raise argparse.ArgumentTypeError("Tem de ser maior que zero.")
-    return result
+    emit_json(payload, exit_code=0)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Descoberta e enumeração controlada com Nmap (10 perfis, discreto -> deep).")
-    subparsers = parser.add_subparsers(dest="mode", required=True)
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Wrapper seguro e estruturado para Nmap (AGENT-GO).")
+    subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
-    subparsers.add_parser("discover", help="Lista redes privadas/rotas conhecidas e os 10 perfis; não executa scans.")
-    subparsers.add_parser("profiles", help="Lista os 10 perfis disponíveis, fases de pentest e controles ISO 27001:2022.")
+    p_profiles = subparsers.add_parser("profiles", help="Lista os perfis disponíveis e metadados.")
+    p_profiles.set_defaults(func=cmd_profiles)
 
-    scan_parser = subparsers.add_parser("scan", help="Executa scan controlado em IP direto, /32, range, /24 ou /16.")
-    scan_parser.add_argument("--target", action="append", required=True, help="IPv4 direto, /32, CIDR (/24, /16) ou intervalo START-END; pode repetir.")
-    scan_parser.add_argument("--profile", choices=list(PROFILES.keys()), default="ping-sweep", help="Perfil de consulta (padrão: ping-sweep).")
-    scan_parser.add_argument("--max-hosts", type=positive_int, default=MAX_HOSTS_DEFAULT, help="Limite combinado de endereços (padrão: 256; /16 em ping-sweep ajusta automaticamente).")
-    scan_parser.add_argument("--timeout", type=positive_int, default=None, help="Timeout máximo em segundos (se omitido, usa o padrão do perfil).")
-    scan_parser.add_argument("--confirm-authorized", action="store_true", help="Confirma que tens autorização para verificar estes alvos.")
+    p_discover = subparsers.add_parser("discover", help="Descobre ambiente local e disponibilidade do Nmap.")
+    p_discover.add_argument("--output-dir", default=None, help="Diretório raiz de saída.")
+    p_discover.set_defaults(func=cmd_discover)
 
+    p_scan = subparsers.add_parser("scan", help="Executa varredura controlada em alvo IPv4 privado autorizado.")
+    p_scan.add_argument("--profile", required=True, choices=sorted(PROFILES.keys()), help="Perfil de varredura.")
+    p_scan.add_argument("--target", required=True, help="Alvo IPv4 privado.")
+    p_scan.add_argument("--confirm-authorized", action="store_true", help="Confirma autorização explícita.")
+    p_scan.add_argument("--timeout", type=int, default=None, help="Timeout em segundos.")
+    p_scan.add_argument("--max-hosts", type=int, default=None, help="Limite máximo de hosts.")
+    p_scan.add_argument("--output-dir", default=None, help="Diretório raiz de saída.")
+    p_scan.set_defaults(func=cmd_scan)
+
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
-    if args.mode == "discover":
-        return emit(discover())
-    if args.mode == "profiles":
-        return emit({
-            "schema_version": SCHEMA_VERSION,
-            "ok": True,
-            "status": "profiles",
-            "timestamp": now_utc(),
-            "framework": "ISO/IEC 27001:2022",
-            "profiles": profiles_catalog(),
-        })
-    if not args.confirm_authorized:
-        return emit(error_payload("Scan bloqueado: confirma autorização com --confirm-authorized.", "authorization_required"), 2)
-    try:
-        return emit(run_nmap_scan(args.target, args.profile, args.max_hosts, args.timeout))
-    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-        return emit(error_payload(str(exc), "scan_failed"), 1)
+    args.func(args)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
