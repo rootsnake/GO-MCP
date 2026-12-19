@@ -199,7 +199,7 @@ Itens em avaliação para evolução do projeto:
 8. Produzir achados com evidência, gravidade, recomendação e incerteza, sem afirmar vulnerabilidades que não tenham sido verificadas.
 9. Acrescentar testes automatizados com saídas simuladas, sem exigir scans reais.
 10. Documentar a instalação, a configuração e uma demonstração ponta a ponta.
-11.Inserir agente para conversar com o MCP
+11. Inserir agente para conversar com o MCP, Web UI em andamento.
 
 ## Licença
 
