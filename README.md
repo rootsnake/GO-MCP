@@ -200,6 +200,7 @@ Itens em avaliação para evolução do projeto:
 9. Acrescentar testes automatizados com saídas simuladas, sem exigir scans reais.
 10. Documentar a instalação, a configuração e uma demonstração ponta a ponta.
 11. Inserir agente para conversar com o MCP, Web UI em andamento.
+12. Camada de autenticação
 
 ## Licença
 
