@@ -2,7 +2,7 @@
 
 > **Estado:** MVP em desenvolvimento. Algumas funcionalidades descritas como «em homologação ou em avaliação, podem ainda não estar integradas no servidor MCP.
 
-Servidor MCP em Go para disponibilizar ferramentas controladas de diagnóstico e operações de infraestrutura, com foco em stacks Docker Compose num host Windows. A arquitetura inclui um bridge HTTP no host para permitir que o servidor MCP — mesmo quando executado num contentor — invoque capacidades locais de forma explícita.
+Servidor MCP em Go para disponibilizar ferramentas controladas de diagnóstico e operações de infraestrutura, com foco em stacks Docker Compose em host Windows. A arquitetura inclui um bridge HTTP no host para permitir que o servidor MCP — mesmo quando executado num container — invoque capacidades locais de forma explícita.
 
 [![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![MCP](https://img.shields.io/badge/Protocolo-MCP-4B6F44?style=flat)](https://modelcontextprotocol.io/)
