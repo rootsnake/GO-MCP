@@ -203,7 +203,7 @@ Itens em avaliação para evolução do projeto:
 12. Camada de autenticação
 13. Ideia de tool calling como no nmap
 14. Agente Web UI para exibição de cards.
-14. Personas com suas autorizações..
+14. Personas com suas autorizações....
 
 ## Licença
 
