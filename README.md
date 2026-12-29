@@ -205,6 +205,7 @@ Itens em avaliação para evolução do projeto:
 14. Agente Web UI para exibição de cards.
 15. Personas com suas autorizações
 16. Execução de pentest
+16. Criação de perfis para execução.
 
 ## Licença
 
